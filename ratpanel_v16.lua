@@ -1,0 +1,609 @@
+-- language: Lua (Luau), file: rat_panel_v16.lua
+-- runtime: executor interno, Blox Fruits
+-- *Deus Humano/God Human é Tool (Print "DEUSHUMANO") — libera Z boost.*
+-- *Bloqueia Z boost se Tool for guitar/espada/fruta/arma.*
+-- *Mantém v15: BodyVelocity, Soul Guitar M1, R→X/Z, Super Jump G.*
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local Workspace = game:GetService("Workspace")
+local RunService = game:GetService("RunService")
+
+local LP = Players.LocalPlayer
+
+local toggles = {
+    SuperJumpG = true,
+    SoulGuitarSpeed = true,
+    ZBoost = true,
+}
+local cfg = {
+    jumpPower = 500,
+    restoreDelay = 0.5,
+    guitarSpeed = 260,
+    guitarDuration = 0.40,
+    guitarCooldown = 0.06,
+    zBoostSpeed = 500,
+    zBoostDuration = 0.55,
+    zBoostCooldown = 0.15,
+    zBoostUpBias = 0.15,
+}
+
+local slots = {
+    [1] = { name = "Slot 1 · mouse4 / F1", key = Enum.KeyCode.X, enabled = false, keyLabel = nil },
+    [2] = { name = "Slot 2 · mouse5 / F2", key = Enum.KeyCode.Z, enabled = false, keyLabel = nil },
+}
+
+-- ===== UI =====
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "RatPanel"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = LP:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.new(0, 340, 0, 510)
+frame.Position = UDim2.new(0, 20, 0, 80)
+frame.BackgroundColor3 = Color3.fromRGB(20, 20, 24)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Parent = screenGui
+
+local titleBar = Instance.new("Frame")
+titleBar.Size = UDim2.new(1, 0, 0, 28)
+titleBar.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+titleBar.BorderSizePixel = 0
+titleBar.Active = true
+titleBar.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -28, 1, 0)
+title.BackgroundTransparency = 1
+title.Text = "  ratman4080 panel v16"
+title.TextColor3 = Color3.fromRGB(230, 230, 230)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = titleBar
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 28, 0, 28)
+closeBtn.Position = UDim2.new(1, -28, 0, 0)
+closeBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 46)
+closeBtn.BorderSizePixel = 0
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(230, 230, 230)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 14
+closeBtn.Parent = titleBar
+closeBtn.MouseButton1Click:Connect(function() frame.Visible = false end)
+
+local dragging = false
+local dragStart, startPos
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = input.Position
+        startPos = frame.Position
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+        local delta = input.Position - dragStart
+        frame.Position = UDim2.new(
+            startPos.X.Scale, startPos.X.Offset + delta.X,
+            startPos.Y.Scale, startPos.Y.Offset + delta.Y
+        )
+    end
+end)
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+end)
+
+local function styleToggle(btn, on)
+    btn.Text = on and "ON" or "OFF"
+    btn.BackgroundColor3 = on and Color3.fromRGB(40, 140, 80) or Color3.fromRGB(50, 50, 56)
+end
+
+local function makeToggle(parent, labelText, key, yPos)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -16, 0, 26)
+    row.Position = UDim2.new(0, 8, 0, yPos)
+    row.BackgroundTransparency = 1
+    row.Parent = parent
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(0, 220, 1, 0)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = labelText
+    lbl.TextColor3 = Color3.fromRGB(210, 210, 210)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(0, 56, 0, 20)
+    btn.Position = UDim2.new(1, -56, 0, 2)
+    btn.BorderSizePixel = 0
+    btn.TextColor3 = Color3.fromRGB(200, 200, 200)
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.Parent = row
+    styleToggle(btn, toggles[key])
+
+    btn.MouseButton1Click:Connect(function()
+        toggles[key] = not toggles[key]
+        styleToggle(btn, toggles[key])
+    end)
+end
+
+local capturingSlot = nil
+local capturingBtn = nil
+
+local function makeSlot(parent, slotIndex, yPos)
+    local slot = slots[slotIndex]
+
+    local headerRow = Instance.new("Frame")
+    headerRow.Size = UDim2.new(1, -16, 0, 24)
+    headerRow.Position = UDim2.new(0, 8, 0, yPos)
+    headerRow.BackgroundTransparency = 1
+    headerRow.Parent = parent
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Size = UDim2.new(0, 200, 1, 0)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Text = slot.name
+    nameLbl.TextColor3 = Color3.fromRGB(210, 210, 210)
+    nameLbl.Font = Enum.Font.Gotham
+    nameLbl.TextSize = 12
+    nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.Parent = headerRow
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Size = UDim2.new(0, 56, 0, 20)
+    toggleBtn.Position = UDim2.new(1, -56, 0, 2)
+    toggleBtn.BorderSizePixel = 0
+    toggleBtn.TextColor3 = Color3.fromRGB(200, 200, 200)
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 11
+    toggleBtn.Parent = headerRow
+    styleToggle(toggleBtn, slot.enabled)
+    toggleBtn.MouseButton1Click:Connect(function()
+        slot.enabled = not slot.enabled
+        styleToggle(toggleBtn, slot.enabled)
+    end)
+
+    local keyRow = Instance.new("Frame")
+    keyRow.Size = UDim2.new(1, -16, 0, 26)
+    keyRow.Position = UDim2.new(0, 8, 0, yPos + 26)
+    keyRow.BackgroundTransparency = 1
+    keyRow.Parent = parent
+
+    local keyLbl = Instance.new("TextLabel")
+    keyLbl.Size = UDim2.new(0, 200, 1, 0)
+    keyLbl.BackgroundTransparency = 1
+    keyLbl.Text = "tecla: " .. slot.key.Name
+    keyLbl.TextColor3 = Color3.fromRGB(180, 180, 180)
+    keyLbl.Font = Enum.Font.Gotham
+    keyLbl.TextSize = 12
+    keyLbl.TextXAlignment = Enum.TextXAlignment.Left
+    keyLbl.Parent = keyRow
+    slot.keyLabel = keyLbl
+
+    local capBtn = Instance.new("TextButton")
+    capBtn.Size = UDim2.new(0, 80, 0, 22)
+    capBtn.Position = UDim2.new(1, -80, 0, 2)
+    capBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
+    capBtn.BorderSizePixel = 0
+    capBtn.Text = "Alterar"
+    capBtn.TextColor3 = Color3.fromRGB(210, 210, 210)
+    capBtn.Font = Enum.Font.GothamBold
+    capBtn.TextSize = 11
+    capBtn.Parent = keyRow
+
+    capBtn.MouseButton1Click:Connect(function()
+        capturingSlot = slot
+        capturingBtn = capBtn
+        capBtn.Text = "Aperte..."
+        capBtn.BackgroundColor3 = Color3.fromRGB(140, 100, 40)
+    end)
+end
+
+makeSlot(frame, 1, 36)
+makeSlot(frame, 2, 96)
+makeToggle(frame, "Super Jump (G)", "SuperJumpG", 156)
+makeToggle(frame, "Soul Guitar M1 Speed", "SoulGuitarSpeed", 186)
+makeToggle(frame, "God Human Z Boost", "ZBoost", 216)
+
+local function makeSlider(parent, label, minV, maxV, defV, yPos, onChange)
+    local row = Instance.new("Frame")
+    row.Size = UDim2.new(1, -16, 0, 44)
+    row.Position = UDim2.new(0, 8, 0, yPos)
+    row.BackgroundTransparency = 1
+    row.Parent = parent
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 16)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = label .. ": " .. defV
+    lbl.TextColor3 = Color3.fromRGB(210, 210, 210)
+    lbl.Font = Enum.Font.Gotham
+    lbl.TextSize = 12
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = row
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, 0, 0, 10)
+    bar.Position = UDim2.new(0, 0, 0, 22)
+    bar.BackgroundColor3 = Color3.fromRGB(40, 40, 46)
+    bar.BorderSizePixel = 0
+    bar.Parent = row
+
+    local fill = Instance.new("Frame")
+    fill.Size = UDim2.new((defV - minV) / (maxV - minV), 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(70, 140, 220)
+    fill.BorderSizePixel = 0
+    fill.Parent = bar
+
+    local hit = Instance.new("TextButton")
+    hit.Size = UDim2.new(1, 0, 1, 0)
+    hit.BackgroundTransparency = 1
+    hit.Text = ""
+    hit.Parent = bar
+
+    local dragging = false
+    local function setFromX(mouseX)
+        local abs = bar.AbsolutePosition.X
+        local width = bar.AbsoluteSize.X
+        local pct = math.clamp((mouseX - abs) / width, 0, 1)
+        local value = math.floor(minV + (maxV - minV) * pct)
+        fill.Size = UDim2.new(pct, 0, 1, 0)
+        lbl.Text = label .. ": " .. value
+        onChange(value)
+    end
+
+    hit.MouseButton1Down:Connect(function()
+        dragging = true
+        setFromX(UserInputService:GetMouseLocation().X)
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+            setFromX(input.Position.X)
+        end
+    end)
+end
+
+makeSlider(frame, "JumpPower máx", 200, 900, cfg.jumpPower, 246, function(v) cfg.jumpPower = v end)
+makeSlider(frame, "Guitar Speed", 60, 500, cfg.guitarSpeed, 292, function(v) cfg.guitarSpeed = v end)
+makeSlider(frame, "Z Boost Speed", 60, 900, cfg.zBoostSpeed, 338, function(v) cfg.zBoostSpeed = v end)
+
+local lastInputLabel = Instance.new("TextLabel")
+lastInputLabel.Size = UDim2.new(1, -16, 0, 18)
+lastInputLabel.Position = UDim2.new(0, 8, 0, 386)
+lastInputLabel.BackgroundTransparency = 1
+lastInputLabel.Text = "último botão: --"
+lastInputLabel.TextColor3 = Color3.fromRGB(170, 170, 170)
+lastInputLabel.Font = Enum.Font.Gotham
+lastInputLabel.TextSize = 11
+lastInputLabel.TextXAlignment = Enum.TextXAlignment.Left
+lastInputLabel.Parent = frame
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -16, 0, 64)
+statusLabel.Position = UDim2.new(0, 8, 0, 406)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Z só com fighting style (God Human, Superhuman, punho)"
+statusLabel.TextColor3 = Color3.fromRGB(150, 150, 150)
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 11
+statusLabel.TextWrapped = true
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Parent = frame
+
+-- ===== VIM tap =====
+local function tapKey(keyCode, hold)
+    hold = hold or 0.01
+    if not VirtualInputManager then return end
+    pcall(function()
+        VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
+    end)
+    task.wait(hold)
+    pcall(function()
+        VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
+    end)
+end
+
+-- ===== Combo =====
+local function triggerCombo(slot)
+    if not slot.enabled then return end
+    task.spawn(function()
+        tapKey(Enum.KeyCode.R, 0.01)
+        task.wait(0.05)
+        tapKey(slot.key, 0.01)
+        statusLabel.Text = string.format("R → %s (%s)", slot.key.Name, slot.name)
+        statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
+    end)
+end
+
+-- ===== Boost states =====
+local lastGuitarPush = 0
+local guitarBoostUntil = 0
+local guitarDir = Vector3.zero
+
+local lastZBoost = 0
+local zBoostUntil = 0
+local zDir = Vector3.zero
+local activeBV = nil
+
+local function equippedToolName()
+    local char = LP.Character
+    if not char then return nil end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if not tool then return nil end
+    return tool.Name
+end
+
+local function hasSoulGuitarEquipped()
+    local nm = equippedToolName()
+    if not nm then return false end
+    local low = string.lower(nm)
+    return string.find(low, "guitar", 1, true) ~= nil or string.find(low, "soul", 1, true) ~= nil
+end
+
+local function isFightingStyleActive()
+    local nm = equippedToolName()
+    if nm == nil then return true end
+    local low = string.lower(nm)
+    if string.find(low, "god", 1, true) then return true end
+    if string.find(low, "human", 1, true) then return true end
+    if string.find(low, "deus", 1, true) then return true end
+    if string.find(low, "humano", 1, true) then return true end
+    if string.find(low, "super", 1, true) then return true end
+    if string.find(low, "fist", 1, true) then return true end
+    if string.find(low, "combat", 1, true) then return true end
+    if string.find(low, "fighting", 1, true) then return true end
+    if string.find(low, "punho", 1, true) then return true end
+    if string.find(low, "roku", 1, true) then return true end
+    return false
+end
+
+local function startGuitarBoost()
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local look = cam.CFrame.LookVector
+    local flat = Vector3.new(look.X, 0, look.Z)
+    if flat.Magnitude < 0.001 then return end
+    flat = flat.Unit
+    guitarDir = flat
+    guitarBoostUntil = tick() + cfg.guitarDuration
+end
+
+local function tryGuitarBoost()
+    if not toggles.SoulGuitarSpeed then return end
+    if not hasSoulGuitarEquipped() then return end
+    local now = tick()
+    if now - lastGuitarPush < cfg.guitarCooldown then return end
+    lastGuitarPush = now
+    startGuitarBoost()
+    statusLabel.Text = "M1 → boost " .. cfg.guitarSpeed
+    statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
+end
+
+local function applyBodyVelocity(dir, speed, duration)
+    local char = LP.Character
+    if not char then return end
+    local hrpRaw = char:FindFirstChild("HumanoidRootPart")
+    if not hrpRaw then return end
+    local hrp = hrpRaw :: BasePart
+
+    if activeBV then
+        pcall(function() activeBV:Destroy() end)
+        activeBV = nil
+    end
+
+    local bv = Instance.new("BodyVelocity")
+    bv.Name = "RatZVBoost"
+    bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+    bv.Velocity = Vector3.new(dir.X * speed, math.max(dir.Y * speed, 0), dir.Z * speed)
+    bv.P = 1250
+    bv.Parent = hrp
+    activeBV = bv
+
+    task.delay(duration, function()
+        if activeBV == bv then
+            pcall(function() bv:Destroy() end)
+            activeBV = nil
+        end
+    end)
+end
+
+local function startZBoost()
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    local look = cam.CFrame.LookVector
+    local flat = Vector3.new(look.X, 0, look.Z)
+    if flat.Magnitude < 0.001 then return end
+    flat = flat.Unit
+    local up = math.clamp(look.Y, 0, 1) * cfg.zBoostUpBias
+    zDir = Vector3.new(flat.X, up, flat.Z)
+    zBoostUntil = tick() + cfg.zBoostDuration
+    applyBodyVelocity(zDir, cfg.zBoostSpeed, cfg.zBoostDuration)
+    print("[ZBoost] aplicado speed=" .. cfg.zBoostSpeed)
+end
+
+local function tryZBoost()
+    if not toggles.ZBoost then return end
+    if not isFightingStyleActive() then return end
+    local char = LP.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return end
+    local now = tick()
+    if now - lastZBoost < cfg.zBoostCooldown then return end
+    lastZBoost = now
+    print("[ZBoost] Z no fighting style detectado, tool=" .. tostring(equippedToolName() or "nil"))
+    startZBoost()
+    statusLabel.Text = "Z → BodyVelocity " .. cfg.zBoostSpeed .. " (" .. tostring(equippedToolName() or "punho") .. ")"
+    statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
+end
+
+-- ===== Heartbeat =====
+RunService.Heartbeat:Connect(function()
+    local now = tick()
+    local char = LP.Character
+    if not char then return end
+    local hrpRaw = char:FindFirstChild("HumanoidRootPart")
+    if not hrpRaw then return end
+    local hrp = hrpRaw :: BasePart
+
+    if now < guitarBoostUntil then
+        local cur = Vector3.zero
+        pcall(function() cur = hrp.AssemblyLinearVelocity end)
+        local s = cfg.guitarSpeed
+        pcall(function()
+            hrp.AssemblyLinearVelocity = Vector3.new(guitarDir.X * s, cur.Y, guitarDir.Z * s)
+        end)
+    end
+
+    if now < zBoostUntil then
+        local cur = Vector3.zero
+        pcall(function() cur = hrp.AssemblyLinearVelocity end)
+        local s = cfg.zBoostSpeed
+        pcall(function()
+            local vy = zDir.Y * s + math.max(cur.Y, 0)
+            hrp.AssemblyLinearVelocity = Vector3.new(zDir.X * s, vy, zDir.Z * s)
+        end)
+    end
+end)
+
+-- ===== Input =====
+local function isMouseBtn4(input)
+    local uit = tostring(input.UserInputType.Name)
+    local kc = tostring(input.KeyCode.Name)
+    return uit == "MouseButton4" or uit == "XButton1" or kc == "MouseButton4" or kc == "XButton1"
+end
+local function isMouseBtn5(input)
+    local uit = tostring(input.UserInputType.Name)
+    local kc = tostring(input.KeyCode.Name)
+    return uit == "MouseButton5" or uit == "XButton2" or kc == "MouseButton5" or kc == "XButton2"
+end
+
+local lastTrigger = 0
+
+UserInputService.InputBegan:Connect(function(input, gp)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        tryGuitarBoost()
+        return
+    end
+
+    if input.KeyCode == Enum.KeyCode.Z then
+        tryZBoost()
+    end
+
+    if gp then return end
+
+    if capturingSlot then
+        if input.UserInputType == Enum.UserInputType.Keyboard then
+            local kc = input.KeyCode
+            if kc == Enum.KeyCode.LeftShift or kc == Enum.KeyCode.RightShift
+            or kc == Enum.KeyCode.LeftControl or kc == Enum.KeyCode.RightControl
+            or kc == Enum.KeyCode.LeftAlt or kc == Enum.KeyCode.RightAlt then
+                return
+            end
+            capturingSlot.key = kc
+            if capturingSlot.keyLabel then
+                capturingSlot.keyLabel.Text = "tecla: " .. kc.Name
+            end
+            if capturingBtn then
+                capturingBtn.Text = "Alterar"
+                capturingBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
+            end
+            capturingSlot = nil
+            capturingBtn = nil
+            return
+        end
+    end
+
+    if input.KeyCode == Enum.KeyCode.F10 then
+        frame.Visible = not frame.Visible
+        return
+    end
+
+    local nm = tostring(input.UserInputType.Name) .. "/" .. tostring(input.KeyCode.Name)
+    if nm ~= "MouseMovement/MouseMovement" and nm ~= "Keyboard/Unknown" then
+        lastInputLabel.Text = "último: " .. nm
+    end
+
+    local now = tick()
+    if now - lastTrigger < 0.1 then return end
+
+    if isMouseBtn4(input) or input.KeyCode == Enum.KeyCode.F1 then
+        lastTrigger = now
+        triggerCombo(slots[1])
+        return
+    elseif isMouseBtn5(input) or input.KeyCode == Enum.KeyCode.F2 then
+        lastTrigger = now
+        triggerCombo(slots[2])
+        return
+    end
+end)
+
+-- ===== Super Jump no G =====
+local jumping = false
+local function superJump()
+    if jumping then return end
+    local char = LP.Character
+    if not char then return end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum then return end
+    if hum.Health <= 0 then return end
+
+    jumping = true
+    local origJumpPower = hum.JumpPower
+    local origUseJumpPower = hum.UseJumpPower
+    local origJumpHeight = hum.JumpHeight
+
+    pcall(function()
+        hum.UseJumpPower = true
+        hum.JumpPower = cfg.jumpPower
+    end)
+
+    task.wait(0.02)
+    tapKey(Enum.KeyCode.Space, 0.05)
+
+    statusLabel.Text = "Super Jump (" .. cfg.jumpPower .. ")"
+    statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
+
+    task.wait(cfg.restoreDelay)
+    if char and char.Parent and hum and hum.Parent then
+        pcall(function()
+            hum.JumpPower = origJumpPower
+            hum.UseJumpPower = origUseJumpPower
+            hum.JumpHeight = origJumpHeight
+        end)
+    end
+    jumping = false
+end
+
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.G and toggles.SuperJumpG then
+        task.spawn(superJump)
+    end
+end)
+
+_G.RATPANEL = {
+    toggles = toggles,
+    cfg = cfg,
+    slots = slots,
+    show = function() frame.Visible = true end,
+    hide = function() frame.Visible = false end,
+    boost = startGuitarBoost,
+    zBoost = startZBoost,
+    forceZ = tryZBoost,
+}
+
+print("[RatPanel v16] carregado. Deus Humano/God Human reconhecido como fighting style.")
