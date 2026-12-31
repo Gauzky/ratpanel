@@ -1,16 +1,19 @@
--- language: Lua (Luau), file: ratpanel_v16.lua
+-- language: Lua (Luau), file: ratpanel_v20.lua
 -- runtime: executor interno, Blox Fruits
--- *FIX: botão lateral não manda skill direto.*
--- *Aperta R, espera o Soru por delta de posição (>= 28 studs),*
---  e SÓ depois dispara a tecla do slot.*
--- *Se R tiver em cooldown e não houver TP, skill não sai.*
--- *Mantém: Super Jump G, Soul Guitar M1, Z Boost Deus Humano, slots configuráveis.*
+-- *Detecta Soru por 4 caminhos ao mesmo tempo:*
+--  1) BoundActionSoru: qualquer mudança de atributo ou texto em descendentes
+--  2) LocalScript "Soru" no Character: hook em Enabled/GetPropertyChangedSignal
+--  3) CFrame jump no HumanoidRootPart com limiar BAIXO (3 studs)
+--  4) CommF_ InvokeServer/FireServer com args "soru"/"flash"
+-- *Print [SoruDetect] diz qual caminho pegou — debug no console.*
+-- *Mantém: slots R→X/Z, Super Jump G, Soul Guitar M1, Z Boost Deus Humano.*
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 if _G.RATPANEL_CLEANUP then pcall(_G.RATPANEL_CLEANUP) end
 local cleanupFns = {}
@@ -39,10 +42,10 @@ local cfg = {
     zBoostDuration = 0.55,
     zBoostCooldown = 0.15,
     zBoostUpBias = 0.15,
-    soruDelta = 28,        -- studs mínimos pra confirmar Soru
-    soruTimeout = 0.35,    -- tempo máximo esperando o TP
-    soruRetry = 0.08,      -- pausa se o Soru não saiu
-    skillGap = 0.12,       -- pausa depois de mandar a skill
+    soruWindow = 0.40,
+    soruRetry = 0.08,
+    skillGap = 0.12,
+    cframeJumpThreshold = 3,   -- bem baixo: qualquer teleporte mínimo
 }
 
 local slots = {
@@ -50,13 +53,7 @@ local slots = {
     [2] = { name = "Slot 2 · mouse5 / F2", key = Enum.KeyCode.Z, enabled = false, keyLabel = nil },
 }
 
-local function getPos()
-    local char = LP.Character
-    if not char then return nil end
-    local hrp = char:FindFirstChild("HumanoidRootPart")
-    if not hrp then return nil end
-    return hrp.Position
-end
+local DEBUG = true
 
 -- ===== UI =====
 local screenGui = Instance.new("ScreenGui")
@@ -84,7 +81,7 @@ titleBar.Parent = frame
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -28, 1, 0)
 title.BackgroundTransparency = 1
-title.Text = "  ratman4080 panel v17"
+title.Text = "  ratman4080 panel v20"
 title.TextColor3 = Color3.fromRGB(230, 230, 230)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 14
@@ -324,7 +321,7 @@ local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -16, 0, 56)
 statusLabel.Position = UDim2.new(0, 8, 0, 406)
 statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "skill só sai depois do Soru (delta de posição)"
+statusLabel.Text = "Soru: multi-detector (HUD/Char/CFrame/CommF)"
 statusLabel.TextColor3 = Color3.fromRGB(150, 150, 150)
 statusLabel.Font = Enum.Font.Gotham
 statusLabel.TextSize = 11
@@ -332,7 +329,170 @@ statusLabel.TextWrapped = true
 statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.Parent = frame
 
--- ===== Boost states =====
+-- ===== SORU DETECTORS =====
+local awaitingSoru = false
+local soruTriggered = false
+local soruWindowEnd = 0
+local soruReason = ""
+
+local function onSoruFire(reason)
+    if not awaitingSoru then return end
+    if tick() > soruWindowEnd then return end
+    if soruTriggered then return end
+    soruTriggered = true
+    soruReason = reason
+    if DEBUG then print("[SoruDetect] pegou via: " .. reason) end
+    statusLabel.Text = "Soru OK (" .. reason .. ")"
+    statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
+end
+
+-- 1) HUD BoundActionSoru: qualquer mudança em qualquer descendente
+local function attachHudListeners()
+    local pg = LP:FindFirstChildOfClass("PlayerGui")
+    if not pg then return end
+    local main = pg:FindFirstChild("Main")
+    local bottom = main and main:FindFirstChild("BottomHUDList")
+    local ucb = bottom and bottom:FindFirstChild("UniversalContextButtons")
+    local soruBtn = ucb and ucb:FindFirstChild("BoundActionSoru")
+    if not soruBtn then return end
+
+    for _, desc in ipairs(soruBtn:GetDescendants()) do
+        if desc:IsA("TextLabel") then
+            local c = desc:GetPropertyChangedSignal("Text"):Connect(function()
+                onSoruFire("HUD-Text:" .. desc.Text)
+            end)
+            addCleanup(function() c:Disconnect() end)
+        end
+        if desc:IsA("ImageLabel") then
+            local c = desc:GetPropertyChangedSignal("Image"):Connect(function()
+                onSoruFire("HUD-Image")
+            end)
+            addCleanup(function() c:Disconnect() end)
+        end
+    end
+
+    for _, attr in ipairs({"Selected", "Activated", "Cooldown", "Active", "Pressed", "Value"}) do
+        local ok, sig = pcall(function() return soruBtn:GetAttributeChangedSignal(attr) end)
+        if ok and sig then
+            local c = sig:Connect(function()
+                onSoruFire("HUD-Attr:" .. attr .. "=" .. tostring(soruBtn:GetAttribute(attr)))
+            end)
+            addCleanup(function() c:Disconnect() end)
+        end
+    end
+
+    local visC = soruBtn:GetPropertyChangedSignal("Visible"):Connect(function()
+        onSoruFire("HUD-Visible")
+    end)
+    addCleanup(function() visC:Disconnect() end)
+end
+
+-- 2) LocalScript "Soru" no Character
+local function attachCharSoruScript()
+    local char = LP.Character
+    if not char then return end
+    for _, d in ipairs(char:GetDescendants()) do
+        if d.Name == "Soru" and d:IsA("LocalScript") then
+            if DEBUG then print("[SoruDetect] LocalScript Soru encontrado no Character") end
+            local ok = pcall(function()
+                d.Enabled = not d.Enabled
+                d.Enabled = true
+            end)
+            -- tenta também onChange se existir
+            local c = d.Changed:Connect(function(prop)
+                if prop == "Enabled" then onSoruFire("Char-ScriptEnabled") end
+            end)
+            addCleanup(function() c:Disconnect() end)
+        end
+    end
+end
+
+-- 3) CFrame jump no HRP com limiar baixo
+local cframeConn = nil
+local cframeLastPos = nil
+
+local function attachCFrameDetector()
+    if cframeConn then
+        pcall(function() cframeConn:Disconnect() end)
+        cframeConn = nil
+    end
+    local char = LP.Character
+    if not char then return end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    cframeLastPos = hrp.Position
+    cframeConn = hrp:GetPropertyChangedSignal("CFrame"):Connect(function()
+        local c2 = LP.Character
+        local r2 = c2 and c2:FindFirstChild("HumanoidRootPart")
+        if not r2 then return end
+        local posNow = r2.Position
+        if cframeLastPos then
+            local jump = (posNow - cframeLastPos).Magnitude
+            if jump >= cfg.cframeJumpThreshold then
+                onSoruFire("CFrameJump:" .. math.floor(jump))
+            end
+        end
+        cframeLastPos = posNow
+    end)
+    addCleanup(function()
+        if cframeConn then pcall(function() cframeConn:Disconnect() end) end
+    end)
+end
+
+-- 4) CommF hook
+local commF = ReplicatedStorage:FindFirstChild("CommF_")
+    or ReplicatedStorage:FindFirstChild("CommF")
+    or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("CommF_"))
+
+local function attachCommFHook()
+    if not commF then return end
+    if not (hookmetamethod and newcclosure and getrawmetatable) then return end
+    pcall(function()
+        local mt = getrawmetatable(game)
+        setreadonly(mt, false)
+        local old
+        old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+            local method = getnamecallmethod()
+            if self == commF and (method == "InvokeServer" or method == "FireServer") then
+                local args = {...}
+                for _, a in ipairs(args) do
+                    if type(a) == "string" then
+                        local low = string.lower(a)
+                        if low:find("soru") or low:find("flash") or low:find("shave") or low:find("dash") then
+                            onSoruFire("CommF:" .. a)
+                            break
+                        end
+                    end
+                end
+            end
+            return old(self, ...)
+        end))
+        setreadonly(mt, true)
+    end)
+end
+
+-- reattach quando personagem mudar
+local charAddConn = LP.CharacterAdded:Connect(function()
+    task.wait(0.5)
+    attachCharSoruScript()
+    attachCFrameDetector()
+end)
+addCleanup(function() charAddConn:Disconnect() end)
+
+attachHudListeners()
+attachCharSoruScript()
+attachCFrameDetector()
+attachCommFHook()
+
+-- reattacha HUD se reconstruir
+task.spawn(function()
+    while true do
+        task.wait(3)
+        attachHudListeners()
+    end
+end)
+
+-- ===== Boosts =====
 local lastGuitarPush = 0
 local guitarBoostUntil = 0
 local guitarDir = Vector3.zero
@@ -373,34 +533,26 @@ local function tapKey(keyCode, hold)
     pcall(function() VirtualInputManager:SendKeyEvent(false, keyCode, false, game) end)
 end
 
--- ===== Confirmação real do Soru =====
-local function waitForSoru(posBefore, timeout)
-    local deadline = tick() + timeout
-    while tick() < deadline do
-        task.wait(0.01)
-        local posNow = getPos()
-        if posNow and (posNow - posBefore).Magnitude >= cfg.soruDelta then
-            return true
-        end
-    end
-    return false
-end
-
 local function comboLoop(slot, getHeld)
     task.spawn(function()
         while getHeld() do
-            local posBefore = getPos()
-            if not posBefore then
-                task.wait(0.05)
-                continue
-            end
+            awaitingSoru = true
+            soruTriggered = false
+            soruReason = ""
+            soruWindowEnd = tick() + cfg.soruWindow
 
             tapKey(Enum.KeyCode.R, 0.01)
             statusLabel.Text = "R enviado — aguardando Soru..."
             statusLabel.TextColor3 = Color3.fromRGB(220, 200, 100)
 
-            if waitForSoru(posBefore, cfg.soruTimeout) then
-                statusLabel.Text = "Soru OK → " .. slot.key.Name
+            local deadline = tick() + cfg.soruWindow
+            while tick() < deadline and not soruTriggered do
+                task.wait(0.01)
+            end
+            awaitingSoru = false
+
+            if soruTriggered then
+                statusLabel.Text = "Soru OK (" .. soruReason .. ") → " .. slot.key.Name
                 statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
                 tapKey(slot.key, 0.01)
                 task.wait(cfg.skillGap)
@@ -410,6 +562,7 @@ local function comboLoop(slot, getHeld)
                 task.wait(cfg.soruRetry)
             end
         end
+        awaitingSoru = false
     end)
 end
 
@@ -459,7 +612,6 @@ local function tryZBoost()
     statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
 end
 
--- ===== Heartbeat único (boosts) =====
 local hb = RunService.Heartbeat:Connect(function()
     local now = tick()
     local char = LP.Character
@@ -489,7 +641,7 @@ local hb = RunService.Heartbeat:Connect(function()
 end)
 addCleanup(function() hb:Disconnect() end)
 
--- ===== Input unificado =====
+-- ===== Input =====
 local heldSlot1 = false
 local heldSlot2 = false
 local lastTrigger = 0
@@ -550,7 +702,6 @@ local inputConn = UserInputService.InputBegan:Connect(function(input, gp)
     local now = tick()
     if now - lastTrigger < 0.1 then return end
 
-    -- Slot 1: só inicia o loop; loop aperta R e espera Soru antes do X
     if (isBtn4(input) or input.KeyCode == Enum.KeyCode.F1) and slots[1].enabled then
         if not heldSlot1 then
             heldSlot1 = true
@@ -560,7 +711,6 @@ local inputConn = UserInputService.InputBegan:Connect(function(input, gp)
         return
     end
 
-    -- Slot 2: mesma coisa pro Z
     if (isBtn5(input) or input.KeyCode == Enum.KeyCode.F2) and slots[2].enabled then
         if not heldSlot2 then
             heldSlot2 = true
@@ -573,12 +723,8 @@ end)
 addCleanup(function() inputConn:Disconnect() end)
 
 local inputEndConn = UserInputService.InputEnded:Connect(function(input)
-    if isBtn4(input) or input.KeyCode == Enum.KeyCode.F1 then
-        heldSlot1 = false
-    end
-    if isBtn5(input) or input.KeyCode == Enum.KeyCode.F2 then
-        heldSlot2 = false
-    end
+    if isBtn4(input) or input.KeyCode == Enum.KeyCode.F1 then heldSlot1 = false end
+    if isBtn5(input) or input.KeyCode == Enum.KeyCode.F2 then heldSlot2 = false end
 end)
 addCleanup(function() inputEndConn:Disconnect() end)
 
@@ -635,4 +781,4 @@ _G.RATPANEL = {
     forceZ = tryZBoost,
 }
 
-print("[RatPanel v17] carregado. Skill só sai depois do Soru.")
+print("[RatPanel v20] carregado. Multi-detector de Soru ativo (HUD/Char/CFrame/CommF).")
