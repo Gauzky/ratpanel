@@ -1,12 +1,10 @@
--- language: Lua (Luau), file: ratpanel_v20.lua
+-- language: Lua (Luau), file: ratpanel_v21.lua
 -- runtime: executor interno, Blox Fruits
--- *Detecta Soru por 4 caminhos ao mesmo tempo:*
---  1) BoundActionSoru: qualquer mudança de atributo ou texto em descendentes
---  2) LocalScript "Soru" no Character: hook em Enabled/GetPropertyChangedSignal
---  3) CFrame jump no HumanoidRootPart com limiar BAIXO (3 studs)
---  4) CommF_ InvokeServer/FireServer com args "soru"/"flash"
--- *Print [SoruDetect] diz qual caminho pegou — debug no console.*
--- *Mantém: slots R→X/Z, Super Jump G, Soul Guitar M1, Z Boost Deus Humano.*
+-- *FIX falso positivo: HUD-Text só confirma se o cooldown REINICIOU (número subiu ou veio de 0/vazio).*
+-- *FIX: removido o toggle de Enabled no LocalScript Soru (era isso que auto-disparava).*
+-- *CFrameJump com limiar 8 studs (pega TP curto, não pega andar/pulo).*
+-- *Print [SoruDetect] continua mostrando qual caminho confirmou.*
+-- *Mantém: slots, Super Jump G, Soul Guitar M1, Z Boost Deus Humano.*
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
@@ -45,7 +43,7 @@ local cfg = {
     soruWindow = 0.40,
     soruRetry = 0.08,
     skillGap = 0.12,
-    cframeJumpThreshold = 3,   -- bem baixo: qualquer teleporte mínimo
+    cframeJumpThreshold = 8,
 }
 
 local slots = {
@@ -81,7 +79,7 @@ titleBar.Parent = frame
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -28, 1, 0)
 title.BackgroundTransparency = 1
-title.Text = "  ratman4080 panel v20"
+title.Text = "  ratman4080 panel v21"
 title.TextColor3 = Color3.fromRGB(230, 230, 230)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 14
@@ -321,7 +319,7 @@ local statusLabel = Instance.new("TextLabel")
 statusLabel.Size = UDim2.new(1, -16, 0, 56)
 statusLabel.Position = UDim2.new(0, 8, 0, 406)
 statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "Soru: multi-detector (HUD/Char/CFrame/CommF)"
+statusLabel.Text = "Soru: cooldown reiniciou = confirmado"
 statusLabel.TextColor3 = Color3.fromRGB(150, 150, 150)
 statusLabel.Font = Enum.Font.Gotham
 statusLabel.TextSize = 11
@@ -329,7 +327,7 @@ statusLabel.TextWrapped = true
 statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.Parent = frame
 
--- ===== SORU DETECTORS =====
+-- ===== SORU DETECT =====
 local awaitingSoru = false
 local soruTriggered = false
 local soruWindowEnd = 0
@@ -346,7 +344,13 @@ local function onSoruFire(reason)
     statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
 end
 
--- 1) HUD BoundActionSoru: qualquer mudança em qualquer descendente
+-- HUD: só confirma se o cooldown reiniciou
+local lastCooldown = 0
+local function parseCooldown(text)
+    local num = tonumber(string.match(text, "%d+%.?%d*"))
+    return num or 0
+end
+
 local function attachHudListeners()
     local pg = LP:FindFirstChildOfClass("PlayerGui")
     if not pg then return end
@@ -358,56 +362,50 @@ local function attachHudListeners()
 
     for _, desc in ipairs(soruBtn:GetDescendants()) do
         if desc:IsA("TextLabel") then
+            local last = parseCooldown(desc.Text)
+            lastCooldown = last
             local c = desc:GetPropertyChangedSignal("Text"):Connect(function()
-                onSoruFire("HUD-Text:" .. desc.Text)
-            end)
-            addCleanup(function() c:Disconnect() end)
-        end
-        if desc:IsA("ImageLabel") then
-            local c = desc:GetPropertyChangedSignal("Image"):Connect(function()
-                onSoruFire("HUD-Image")
+                local now = parseCooldown(desc.Text)
+                -- cooldown reiniciou: número subiu (de 0/vazio pra 10) ou veio de menor pra maior
+                if now > last + 1 then
+                    onSoruFire("HUD-Cooldown:" .. tostring(last) .. "->" .. tostring(now))
+                end
+                last = now
             end)
             addCleanup(function() c:Disconnect() end)
         end
     end
 
-    for _, attr in ipairs({"Selected", "Activated", "Cooldown", "Active", "Pressed", "Value"}) do
+    -- só atributos que indicam início de cooldown, não visuais
+    for _, attr in ipairs({"Cooldown", "CooldownStart", "LastUsed"}) do
         local ok, sig = pcall(function() return soruBtn:GetAttributeChangedSignal(attr) end)
         if ok and sig then
             local c = sig:Connect(function()
-                onSoruFire("HUD-Attr:" .. attr .. "=" .. tostring(soruBtn:GetAttribute(attr)))
+                onSoruFire("HUD-Attr:" .. attr)
             end)
             addCleanup(function() c:Disconnect() end)
         end
     end
-
-    local visC = soruBtn:GetPropertyChangedSignal("Visible"):Connect(function()
-        onSoruFire("HUD-Visible")
-    end)
-    addCleanup(function() visC:Disconnect() end)
 end
 
--- 2) LocalScript "Soru" no Character
+-- LocalScript Soru: SÓ escuta Changed, sem toggle
 local function attachCharSoruScript()
     local char = LP.Character
     if not char then return end
     for _, d in ipairs(char:GetDescendants()) do
         if d.Name == "Soru" and d:IsA("LocalScript") then
-            if DEBUG then print("[SoruDetect] LocalScript Soru encontrado no Character") end
-            local ok = pcall(function()
-                d.Enabled = not d.Enabled
-                d.Enabled = true
-            end)
-            -- tenta também onChange se existir
+            if DEBUG then print("[SoruDetect] LocalScript Soru encontrado") end
             local c = d.Changed:Connect(function(prop)
-                if prop == "Enabled" then onSoruFire("Char-ScriptEnabled") end
+                if prop == "Enabled" then
+                    onSoruFire("Char-ScriptEnabled:" .. tostring(d.Enabled))
+                end
             end)
             addCleanup(function() c:Disconnect() end)
         end
     end
 end
 
--- 3) CFrame jump no HRP com limiar baixo
+-- CFrame jump com limiar 8
 local cframeConn = nil
 local cframeLastPos = nil
 
@@ -439,7 +437,7 @@ local function attachCFrameDetector()
     end)
 end
 
--- 4) CommF hook
+-- CommF hook
 local commF = ReplicatedStorage:FindFirstChild("CommF_")
     or ReplicatedStorage:FindFirstChild("CommF")
     or (ReplicatedStorage:FindFirstChild("Remotes") and ReplicatedStorage.Remotes:FindFirstChild("CommF_"))
@@ -471,7 +469,6 @@ local function attachCommFHook()
     end)
 end
 
--- reattach quando personagem mudar
 local charAddConn = LP.CharacterAdded:Connect(function()
     task.wait(0.5)
     attachCharSoruScript()
@@ -484,7 +481,6 @@ attachCharSoruScript()
 attachCFrameDetector()
 attachCommFHook()
 
--- reattacha HUD se reconstruir
 task.spawn(function()
     while true do
         task.wait(3)
@@ -781,4 +777,4 @@ _G.RATPANEL = {
     forceZ = tryZBoost,
 }
 
-print("[RatPanel v20] carregado. Multi-detector de Soru ativo (HUD/Char/CFrame/CommF).")
+print("[RatPanel v21] carregado. Soru sem falso positivo (cooldown reiniciou = confirmado).")
