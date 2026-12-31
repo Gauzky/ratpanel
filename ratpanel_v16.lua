@@ -1,14 +1,26 @@
--- language: Lua (Luau), file: rat_panel_v16.lua
+-- language: Lua (Luau), file: ratpanel_v16.lua
 -- runtime: executor interno, Blox Fruits
--- *Deus Humano/God Human é Tool (Print "DEUSHUMANO") — libera Z boost.*
--- *Bloqueia Z boost se Tool for guitar/espada/fruta/arma.*
--- *Mantém v15: BodyVelocity, Soul Guitar M1, R→X/Z, Super Jump G.*
+-- *FIX: botão lateral não manda skill direto.*
+-- *Aperta R, espera o Soru por delta de posição (>= 28 studs),*
+--  e SÓ depois dispara a tecla do slot.*
+-- *Se R tiver em cooldown e não houver TP, skill não sai.*
+-- *Mantém: Super Jump G, Soul Guitar M1, Z Boost Deus Humano, slots configuráveis.*
 
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 local Workspace = game:GetService("Workspace")
 local RunService = game:GetService("RunService")
+
+if _G.RATPANEL_CLEANUP then pcall(_G.RATPANEL_CLEANUP) end
+local cleanupFns = {}
+local function addCleanup(fn) table.insert(cleanupFns, fn) end
+_G.RATPANEL_CLEANUP = function()
+    for i = #cleanupFns, 1, -1 do
+        pcall(cleanupFns[i])
+        cleanupFns[i] = nil
+    end
+end
 
 local LP = Players.LocalPlayer
 
@@ -27,6 +39,10 @@ local cfg = {
     zBoostDuration = 0.55,
     zBoostCooldown = 0.15,
     zBoostUpBias = 0.15,
+    soruDelta = 28,        -- studs mínimos pra confirmar Soru
+    soruTimeout = 0.35,    -- tempo máximo esperando o TP
+    soruRetry = 0.08,      -- pausa se o Soru não saiu
+    skillGap = 0.12,       -- pausa depois de mandar a skill
 }
 
 local slots = {
@@ -34,11 +50,21 @@ local slots = {
     [2] = { name = "Slot 2 · mouse5 / F2", key = Enum.KeyCode.Z, enabled = false, keyLabel = nil },
 }
 
+local function getPos()
+    local char = LP.Character
+    if not char then return nil end
+    local hrp = char:FindFirstChild("HumanoidRootPart")
+    if not hrp then return nil end
+    return hrp.Position
+end
+
 -- ===== UI =====
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "RatPanel"
 screenGui.ResetOnSpawn = false
 screenGui.Parent = LP:WaitForChild("PlayerGui")
+local old = LP.PlayerGui:FindFirstChild("RatPanel")
+if old and old ~= screenGui then old:Destroy() end
 
 local frame = Instance.new("Frame")
 frame.Size = UDim2.new(0, 340, 0, 510)
@@ -58,7 +84,7 @@ titleBar.Parent = frame
 local title = Instance.new("TextLabel")
 title.Size = UDim2.new(1, -28, 1, 0)
 title.BackgroundTransparency = 1
-title.Text = "  ratman4080 panel v16"
+title.Text = "  ratman4080 panel v17"
 title.TextColor3 = Color3.fromRGB(230, 230, 230)
 title.Font = Enum.Font.GothamBold
 title.TextSize = 14
@@ -86,7 +112,7 @@ titleBar.InputBegan:Connect(function(input)
         startPos = frame.Position
     end
 end)
-UserInputService.InputChanged:Connect(function(input)
+local dragConn = UserInputService.InputChanged:Connect(function(input)
     if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
         local delta = input.Position - dragStart
         frame.Position = UDim2.new(
@@ -95,9 +121,11 @@ UserInputService.InputChanged:Connect(function(input)
         )
     end
 end)
-UserInputService.InputEnded:Connect(function(input)
+addCleanup(function() dragConn:Disconnect() end)
+local endConn = UserInputService.InputEnded:Connect(function(input)
     if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
 end)
+addCleanup(function() endConn:Disconnect() end)
 
 local function styleToggle(btn, on)
     btn.Text = on and "ON" or "OFF"
@@ -142,7 +170,6 @@ local capturingBtn = nil
 
 local function makeSlot(parent, slotIndex, yPos)
     local slot = slots[slotIndex]
-
     local headerRow = Instance.new("Frame")
     headerRow.Size = UDim2.new(1, -16, 0, 24)
     headerRow.Position = UDim2.new(0, 8, 0, yPos)
@@ -251,7 +278,7 @@ local function makeSlider(parent, label, minV, maxV, defV, yPos, onChange)
     hit.Text = ""
     hit.Parent = bar
 
-    local dragging = false
+    local d = false
     local function setFromX(mouseX)
         local abs = bar.AbsolutePosition.X
         local width = bar.AbsoluteSize.X
@@ -263,17 +290,19 @@ local function makeSlider(parent, label, minV, maxV, defV, yPos, onChange)
     end
 
     hit.MouseButton1Down:Connect(function()
-        dragging = true
+        d = true
         setFromX(UserInputService:GetMouseLocation().X)
     end)
-    UserInputService.InputEnded:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+    local endC = UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then d = false end
     end)
-    UserInputService.InputChanged:Connect(function(input)
-        if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+    addCleanup(function() endC:Disconnect() end)
+    local chC = UserInputService.InputChanged:Connect(function(input)
+        if d and input.UserInputType == Enum.UserInputType.MouseMovement then
             setFromX(input.Position.X)
         end
     end)
+    addCleanup(function() chC:Disconnect() end)
 end
 
 makeSlider(frame, "JumpPower máx", 200, 900, cfg.jumpPower, 246, function(v) cfg.jumpPower = v end)
@@ -292,10 +321,10 @@ lastInputLabel.TextXAlignment = Enum.TextXAlignment.Left
 lastInputLabel.Parent = frame
 
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -16, 0, 64)
+statusLabel.Size = UDim2.new(1, -16, 0, 56)
 statusLabel.Position = UDim2.new(0, 8, 0, 406)
 statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "Z só com fighting style (God Human, Superhuman, punho)"
+statusLabel.Text = "skill só sai depois do Soru (delta de posição)"
 statusLabel.TextColor3 = Color3.fromRGB(150, 150, 150)
 statusLabel.Font = Enum.Font.Gotham
 statusLabel.TextSize = 11
@@ -303,40 +332,13 @@ statusLabel.TextWrapped = true
 statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.Parent = frame
 
--- ===== VIM tap =====
-local function tapKey(keyCode, hold)
-    hold = hold or 0.01
-    if not VirtualInputManager then return end
-    pcall(function()
-        VirtualInputManager:SendKeyEvent(true, keyCode, false, game)
-    end)
-    task.wait(hold)
-    pcall(function()
-        VirtualInputManager:SendKeyEvent(false, keyCode, false, game)
-    end)
-end
-
--- ===== Combo =====
-local function triggerCombo(slot)
-    if not slot.enabled then return end
-    task.spawn(function()
-        tapKey(Enum.KeyCode.R, 0.01)
-        task.wait(0.05)
-        tapKey(slot.key, 0.01)
-        statusLabel.Text = string.format("R → %s (%s)", slot.key.Name, slot.name)
-        statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
-    end)
-end
-
 -- ===== Boost states =====
 local lastGuitarPush = 0
 local guitarBoostUntil = 0
 local guitarDir = Vector3.zero
-
 local lastZBoost = 0
 local zBoostUntil = 0
 local zDir = Vector3.zero
-local activeBV = nil
 
 local function equippedToolName()
     local char = LP.Character
@@ -357,17 +359,58 @@ local function isFightingStyleActive()
     local nm = equippedToolName()
     if nm == nil then return true end
     local low = string.lower(nm)
-    if string.find(low, "god", 1, true) then return true end
-    if string.find(low, "human", 1, true) then return true end
-    if string.find(low, "deus", 1, true) then return true end
-    if string.find(low, "humano", 1, true) then return true end
-    if string.find(low, "super", 1, true) then return true end
-    if string.find(low, "fist", 1, true) then return true end
-    if string.find(low, "combat", 1, true) then return true end
-    if string.find(low, "fighting", 1, true) then return true end
-    if string.find(low, "punho", 1, true) then return true end
-    if string.find(low, "roku", 1, true) then return true end
+    for _, hint in ipairs({"god","human","deus","humano","super","fist","combat","fighting","punho","roku"}) do
+        if string.find(low, hint, 1, true) then return true end
+    end
     return false
+end
+
+local function tapKey(keyCode, hold)
+    hold = hold or 0.01
+    if not VirtualInputManager then return end
+    pcall(function() VirtualInputManager:SendKeyEvent(true, keyCode, false, game) end)
+    task.wait(hold)
+    pcall(function() VirtualInputManager:SendKeyEvent(false, keyCode, false, game) end)
+end
+
+-- ===== Confirmação real do Soru =====
+local function waitForSoru(posBefore, timeout)
+    local deadline = tick() + timeout
+    while tick() < deadline do
+        task.wait(0.01)
+        local posNow = getPos()
+        if posNow and (posNow - posBefore).Magnitude >= cfg.soruDelta then
+            return true
+        end
+    end
+    return false
+end
+
+local function comboLoop(slot, getHeld)
+    task.spawn(function()
+        while getHeld() do
+            local posBefore = getPos()
+            if not posBefore then
+                task.wait(0.05)
+                continue
+            end
+
+            tapKey(Enum.KeyCode.R, 0.01)
+            statusLabel.Text = "R enviado — aguardando Soru..."
+            statusLabel.TextColor3 = Color3.fromRGB(220, 200, 100)
+
+            if waitForSoru(posBefore, cfg.soruTimeout) then
+                statusLabel.Text = "Soru OK → " .. slot.key.Name
+                statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
+                tapKey(slot.key, 0.01)
+                task.wait(cfg.skillGap)
+            else
+                statusLabel.Text = "Soru não saiu — sem skill"
+                statusLabel.TextColor3 = Color3.fromRGB(200, 100, 100)
+                task.wait(cfg.soruRetry)
+            end
+        end
+    end)
 end
 
 local function startGuitarBoost()
@@ -376,8 +419,7 @@ local function startGuitarBoost()
     local look = cam.CFrame.LookVector
     local flat = Vector3.new(look.X, 0, look.Z)
     if flat.Magnitude < 0.001 then return end
-    flat = flat.Unit
-    guitarDir = flat
+    guitarDir = flat.Unit
     guitarBoostUntil = tick() + cfg.guitarDuration
 end
 
@@ -388,36 +430,6 @@ local function tryGuitarBoost()
     if now - lastGuitarPush < cfg.guitarCooldown then return end
     lastGuitarPush = now
     startGuitarBoost()
-    statusLabel.Text = "M1 → boost " .. cfg.guitarSpeed
-    statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
-end
-
-local function applyBodyVelocity(dir, speed, duration)
-    local char = LP.Character
-    if not char then return end
-    local hrpRaw = char:FindFirstChild("HumanoidRootPart")
-    if not hrpRaw then return end
-    local hrp = hrpRaw :: BasePart
-
-    if activeBV then
-        pcall(function() activeBV:Destroy() end)
-        activeBV = nil
-    end
-
-    local bv = Instance.new("BodyVelocity")
-    bv.Name = "RatZVBoost"
-    bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-    bv.Velocity = Vector3.new(dir.X * speed, math.max(dir.Y * speed, 0), dir.Z * speed)
-    bv.P = 1250
-    bv.Parent = hrp
-    activeBV = bv
-
-    task.delay(duration, function()
-        if activeBV == bv then
-            pcall(function() bv:Destroy() end)
-            activeBV = nil
-        end
-    end)
 end
 
 local function startZBoost()
@@ -430,8 +442,6 @@ local function startZBoost()
     local up = math.clamp(look.Y, 0, 1) * cfg.zBoostUpBias
     zDir = Vector3.new(flat.X, up, flat.Z)
     zBoostUntil = tick() + cfg.zBoostDuration
-    applyBodyVelocity(zDir, cfg.zBoostSpeed, cfg.zBoostDuration)
-    print("[ZBoost] aplicado speed=" .. cfg.zBoostSpeed)
 end
 
 local function tryZBoost()
@@ -444,14 +454,13 @@ local function tryZBoost()
     local now = tick()
     if now - lastZBoost < cfg.zBoostCooldown then return end
     lastZBoost = now
-    print("[ZBoost] Z no fighting style detectado, tool=" .. tostring(equippedToolName() or "nil"))
     startZBoost()
-    statusLabel.Text = "Z → BodyVelocity " .. cfg.zBoostSpeed .. " (" .. tostring(equippedToolName() or "punho") .. ")"
+    statusLabel.Text = "Z → boost " .. cfg.zBoostSpeed
     statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
 end
 
--- ===== Heartbeat =====
-RunService.Heartbeat:Connect(function()
+-- ===== Heartbeat único (boosts) =====
+local hb = RunService.Heartbeat:Connect(function()
     local now = tick()
     local char = LP.Character
     if not char then return end
@@ -478,22 +487,25 @@ RunService.Heartbeat:Connect(function()
         end)
     end
 end)
+addCleanup(function() hb:Disconnect() end)
 
--- ===== Input =====
-local function isMouseBtn4(input)
-    local uit = tostring(input.UserInputType.Name)
-    local kc = tostring(input.KeyCode.Name)
+-- ===== Input unificado =====
+local heldSlot1 = false
+local heldSlot2 = false
+local lastTrigger = 0
+
+local function isBtn4(i)
+    local uit = tostring(i.UserInputType.Name)
+    local kc = tostring(i.KeyCode.Name)
     return uit == "MouseButton4" or uit == "XButton1" or kc == "MouseButton4" or kc == "XButton1"
 end
-local function isMouseBtn5(input)
-    local uit = tostring(input.UserInputType.Name)
-    local kc = tostring(input.KeyCode.Name)
+local function isBtn5(i)
+    local uit = tostring(i.UserInputType.Name)
+    local kc = tostring(i.KeyCode.Name)
     return uit == "MouseButton5" or uit == "XButton2" or kc == "MouseButton5" or kc == "XButton2"
 end
 
-local lastTrigger = 0
-
-UserInputService.InputBegan:Connect(function(input, gp)
+local inputConn = UserInputService.InputBegan:Connect(function(input, gp)
     if input.UserInputType == Enum.UserInputType.MouseButton1 then
         tryGuitarBoost()
         return
@@ -514,9 +526,7 @@ UserInputService.InputBegan:Connect(function(input, gp)
                 return
             end
             capturingSlot.key = kc
-            if capturingSlot.keyLabel then
-                capturingSlot.keyLabel.Text = "tecla: " .. kc.Name
-            end
+            if capturingSlot.keyLabel then capturingSlot.keyLabel.Text = "tecla: " .. kc.Name end
             if capturingBtn then
                 capturingBtn.Text = "Alterar"
                 capturingBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
@@ -540,16 +550,37 @@ UserInputService.InputBegan:Connect(function(input, gp)
     local now = tick()
     if now - lastTrigger < 0.1 then return end
 
-    if isMouseBtn4(input) or input.KeyCode == Enum.KeyCode.F1 then
-        lastTrigger = now
-        triggerCombo(slots[1])
+    -- Slot 1: só inicia o loop; loop aperta R e espera Soru antes do X
+    if (isBtn4(input) or input.KeyCode == Enum.KeyCode.F1) and slots[1].enabled then
+        if not heldSlot1 then
+            heldSlot1 = true
+            lastTrigger = now
+            comboLoop(slots[1], function() return heldSlot1 end)
+        end
         return
-    elseif isMouseBtn5(input) or input.KeyCode == Enum.KeyCode.F2 then
-        lastTrigger = now
-        triggerCombo(slots[2])
+    end
+
+    -- Slot 2: mesma coisa pro Z
+    if (isBtn5(input) or input.KeyCode == Enum.KeyCode.F2) and slots[2].enabled then
+        if not heldSlot2 then
+            heldSlot2 = true
+            lastTrigger = now
+            comboLoop(slots[2], function() return heldSlot2 end)
+        end
         return
     end
 end)
+addCleanup(function() inputConn:Disconnect() end)
+
+local inputEndConn = UserInputService.InputEnded:Connect(function(input)
+    if isBtn4(input) or input.KeyCode == Enum.KeyCode.F1 then
+        heldSlot1 = false
+    end
+    if isBtn5(input) or input.KeyCode == Enum.KeyCode.F2 then
+        heldSlot2 = false
+    end
+end)
+addCleanup(function() inputEndConn:Disconnect() end)
 
 -- ===== Super Jump no G =====
 local jumping = false
@@ -574,9 +605,6 @@ local function superJump()
     task.wait(0.02)
     tapKey(Enum.KeyCode.Space, 0.05)
 
-    statusLabel.Text = "Super Jump (" .. cfg.jumpPower .. ")"
-    statusLabel.TextColor3 = Color3.fromRGB(90, 200, 120)
-
     task.wait(cfg.restoreDelay)
     if char and char.Parent and hum and hum.Parent then
         pcall(function()
@@ -588,12 +616,13 @@ local function superJump()
     jumping = false
 end
 
-UserInputService.InputBegan:Connect(function(input, gp)
+local gConn = UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Enum.KeyCode.G and toggles.SuperJumpG then
         task.spawn(superJump)
     end
 end)
+addCleanup(function() gConn:Disconnect() end)
 
 _G.RATPANEL = {
     toggles = toggles,
@@ -606,4 +635,4 @@ _G.RATPANEL = {
     forceZ = tryZBoost,
 }
 
-print("[RatPanel v16] carregado. Deus Humano/God Human reconhecido como fighting style.")
+print("[RatPanel v17] carregado. Skill só sai depois do Soru.")
